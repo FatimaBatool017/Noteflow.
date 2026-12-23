@@ -4,9 +4,9 @@ from docx import Document
 from docx.oxml.ns import qn
 from pptx import Presentation
 from google import genai
-from google.genai import types
+from google.genai import types, errors
 
-TEXT_MODEL = "gemini-3.8-flash"
+TEXT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]  # second is the backup
 TTS_MODEL = "gemini-3.8-flash-tts"
 STRICT = ("Use ONLY the supplied material. Never add outside facts. "
           "If something is not in the material, say it is not there.")
@@ -16,15 +16,22 @@ st.set_page_config(page_title="StudyDesk", page_icon="📓", layout="wide")
 
 @st.cache_resource
 def get_client():
-    return genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    return genai.Client(api_key=str(st.secrets["GEMINI_API_KEY"]).strip())
 
 
 def ask(contents, as_json=False, **extra):
     cfg = dict(system_instruction=STRICT, **extra)
     if as_json:
         cfg["response_mime_type"] = "application/json"
-    res = get_client().models.generate_content(
-        model=TEXT_MODEL, contents=contents, config=types.GenerateContentConfig(**cfg))
+    config = types.GenerateContentConfig(**cfg)
+    for i, model in enumerate(TEXT_MODELS):
+        try:
+            res = get_client().models.generate_content(model=model, contents=contents, config=config)
+            break
+        except errors.APIError as e:
+            # busy, over quota or unavailable: try the backup model
+            if e.code not in (404, 429, 500, 503) or i == len(TEXT_MODELS) - 1:
+                raise
     if not res.text:
         raise ValueError("The model returned no text. Try again or use a smaller input.")
     return json.loads(res.text) if as_json else res.text
@@ -114,6 +121,67 @@ def make_audio(turns):
                 {"speaker": s, "voice_config": {"prebuilt_voice_config": {"voice_name": v}}}
                 for s, v in voices.items()]}}})
     return res.candidates[0].content.parts[0].inline_data.data
+
+
+
+# ---------- Design ----------
+CSS = """<style>
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Nunito:wght@400;600;700&display=swap');
+.stApp {background: linear-gradient(160deg,#F7F1E6 0%,#EFE3CF 100%); color:#3E2F24;}
+.stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea, .stApp button
+  {font-family:'Nunito',sans-serif; font-size:1.18rem;}
+.stApp h1, .stApp h2, .stApp h3 {font-family:'Playfair Display',serif; color:#4A3426;}
+.stApp h2 {font-size:2.3rem;}
+[data-testid="stSidebar"] {background:#E5D4B8;}
+.stButton button, .stDownloadButton button, .stFormSubmitButton button
+  {background:#7A5A40; color:#FFF9EF; border:0; border-radius:30px; padding:.6rem 1.8rem;}
+.stButton button p, .stDownloadButton button p, .stFormSubmitButton button p {color:#FFF9EF;}
+.stButton button:hover, .stDownloadButton button:hover, .stFormSubmitButton button:hover
+  {background:#5C4230; color:#fff;}
+[data-testid="stFileUploaderDropzone"] {background:#FBF6EC; border:2px dashed #B89B77; border-radius:18px;}
+[data-testid="stForm"] {background:#FBF6EC; border-radius:18px; border:1px solid #D8C3A0;}
+.hero {display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap;
+  background:#FBF6EC; border:1px solid #D8C3A0; border-radius:120px 24px 24px 24px; padding:1.5rem 3rem;}
+.hero .title {font-family:'Playfair Display',serif; font-size:3.2rem; font-weight:700;}
+</style>"""
+
+ART = """<svg width="220" height="150" viewBox="0 0 220 150" aria-hidden="true">
+<circle cx="150" cy="70" r="62" fill="#E8D5B5"/>
+<path d="M30 45 Q70 28 108 48 V128 Q70 108 30 125Z" fill="#FFFDF8" stroke="#7A5A40" stroke-width="3"/>
+<path d="M108 48 Q146 28 186 45 V125 Q146 108 108 128Z" fill="#FFFDF8" stroke="#7A5A40" stroke-width="3"/>
+<path d="M44 62 Q68 54 94 64 M44 80 Q68 72 94 82 M122 64 Q148 54 172 62 M122 82 Q148 72 172 80"
+ fill="none" stroke="#B89B77" stroke-width="4" stroke-linecap="round"/>
+<path d="M190 130 Q196 92 214 80 Q216 112 190 130 M190 130 Q176 108 180 90 Q196 104 190 130" fill="#9CAF88"/>
+</svg>"""
+
+
+def header():
+    st.markdown(CSS, unsafe_allow_html=True)
+    art = ART.replace("\n", " ")
+    st.markdown(f'<div class="hero"><div><div class="title">StudyDesk</div>'
+                f'<p>Listen, revise, ask and edit, all at one calm desk.</p></div>{art}</div>',
+                unsafe_allow_html=True)
+
+
+def test_connection():
+    if st.sidebar.button("Test AI connection"):
+        try:
+            ask("Reply with the word OK.")
+            st.sidebar.success("Connected")
+        except Exception as e:
+            st.sidebar.error(explain(e))
+
+
+def explain(e):
+    text = str(e)
+    for sign, tip in (("API key", "Your API key was rejected. Create a new one and update Secrets."),
+                      ("429", "Free limit reached. Wait a while, then try a smaller file or shorter video."),
+                      ("404", "A model is not available to your key."),
+                      ("403", "Your key or the video does not have permission."),
+                      ("503", "Google's server is busy. Try again in a minute.")):
+        if sign in text:
+            return f"{tip}\n\nDetails: {text}"
+    return f"Something went wrong: {text}"
 
 
 # ---------- Pages ----------
@@ -255,12 +323,14 @@ PAGES = {"🎧 Video to podcast": podcast_page, "📝 Exam quiz": quiz_page,
          "📚 Notes and flashcards": notes_page, "💬 Chat with file": chat_page,
          "✏️ Minutes editor": editor_page}
 
+header()
 st.sidebar.title("📓 StudyDesk")
 choice = st.sidebar.radio("Choose a tool", list(PAGES))
 if "GEMINI_API_KEY" not in st.secrets:
     st.error("Add GEMINI_API_KEY in the app's Secrets (see README).")
     st.stop()
+test_connection()
 try:
     PAGES[choice]()
 except Exception as err:
-    st.error(f"Something went wrong: {err}")
+    st.error(explain(err))
