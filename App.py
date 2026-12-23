@@ -14,10 +14,13 @@ STRICT = ("Use ONLY the supplied material. Never add outside facts. "
 st.set_page_config(page_title="StudyDesk", page_icon="📓", layout="wide")
 
 
-@st.cache_resource
 def get_client():
-    return genai.Client(api_key=str(st.secrets["GEMINI_API_KEY"]).strip())
+    api_key = st.secrets["GEMINI_API_KEY"].strip()
 
+    if not api_key or api_key == "YOUR_API_KEY":
+        raise ValueError("Gemini API key is missing or invalid.")
+
+    return genai.Client(api_key=api_key)
 
 def ask(contents, as_json=False, **extra):
     cfg = dict(system_instruction=STRICT, **extra)
